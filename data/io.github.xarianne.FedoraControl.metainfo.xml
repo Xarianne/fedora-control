@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.xarianne.FedoraControl</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Fedora Control</name>
+  <summary>Declarative control center for Fedora packages and system setup</summary>
+  <description>
+    <p>
+      Fedora Control is a Libadwaita desktop utility for managing Fedora Workstation
+      setup, repositories, native DNF packages, Flatpak applications, codecs, systemd
+      units, and firewall rules from a declarative TOML configuration.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.xarianne.FedoraControl.desktop</launchable>
+  <url type="homepage">https://github.com/Xarianne/fedora-control</url>
+  <developer id="io.github.xarianne">
+    <name>Xarianne</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-08">
+      <description>
+        <p>Initial release with declarative TOML toggles for DNF, Flatpak, COPR, systemd, GSettings, and firewalld.</p>
+      </description>
+    </release>
+  </releases>
+</component>

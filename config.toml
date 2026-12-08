@@ -1,0 +1,338 @@
+# Fedora Control — example default configuration
+#
+# Customize your own packages and toggles by editing:
+#   ~/.config/fedora-control/config.toml
+#
+# Lookup order:
+#   1. ~/.config/fedora-control/config.toml  (user override)
+#   2. /etc/fedora-control/config.toml       (system override)
+#   3. /usr/share/fedora-control/config.toml (shipped default)
+
+title = "Fedora Control"
+
+# =============================================================================
+# 1. Sources & Repositories
+# =============================================================================
+[[pages]]
+id = "sources"
+title = "Sources"
+icon = "software-update-available-symbolic"
+description = "Manage Flatpak remotes and third-party RPM repositories."
+
+[[pages.groups]]
+title = "Flatpak & Remotes"
+description = "Enable Flatpak and configure system Flatpak remotes."
+install_all = false
+
+[[pages.groups.items]]
+id = "flatpak-pkg"
+title = "Flatpak"
+subtitle = "Install the Flatpak runtime and CLI"
+kind = "dnf"
+packages = ["flatpak"]
+
+[[pages.groups.items]]
+id = "flathub-remote"
+title = "Flathub (Unfiltered)"
+subtitle = "Upstream Flathub system remote"
+kind = "flatpak_remote"
+remote = "flathub"
+url = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+scope = "system"
+
+[[pages.groups.items]]
+id = "flatpark-remote"
+title = "FlatPark"
+subtitle = "Community Flatpak remote for official vendor releases (flatpark.org)"
+kind = "flatpak_remote"
+remote = "flatpark"
+url = "https://dl.flatpark.org/flatpark.flatpakrepo"
+scope = "system"
+
+[[pages.groups.items]]
+id = "fedora-flatpak-remote"
+title = "Fedora Flatpak Remote"
+subtitle = "Fedora's built-in Flatpak remote (disable to prefer Flathub)"
+kind = "flatpak_remote"
+remote = "fedora"
+url = "oci+https://registry.fedoraproject.org"
+scope = "system"
+
+[[pages.groups]]
+title = "RPM Repositories"
+description = "Third-party RPM repositories for codecs and extra software."
+
+[[pages.groups.items]]
+id = "rpmfusion"
+title = "RPM Fusion (Free & Nonfree)"
+subtitle = "Required for full FFmpeg, GStreamer codecs, and Mesa freeworld drivers"
+kind = "custom"
+root = true
+check = "rpm -q rpmfusion-free-release rpmfusion-nonfree-release >/dev/null 2>&1"
+enable = """
+FEDORA_VER="$(rpm -E %fedora)"
+dnf install -y \
+  "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VER}.noarch.rpm" \
+  "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VER}.noarch.rpm"
+"""
+disable = "dnf remove -y rpmfusion-free-release rpmfusion-nonfree-release"
+
+# =============================================================================
+# 2. Native Fedora Packages
+# =============================================================================
+[[pages]]
+id = "native-packages"
+title = "Native Packages"
+icon = "package-x-generic-symbolic"
+description = "RPM packages installed natively with DNF."
+
+[[pages.groups]]
+title = "Fedora Packages"
+description = "Example native RPM packages from Fedora repositories."
+
+[[pages.groups.items]]
+id = "dnf-distrobox"
+title = "Distrobox"
+subtitle = "Run other Linux distributions inside Podman containers"
+kind = "dnf"
+packages = ["distrobox"]
+
+[[pages.groups.items]]
+id = "dnf-git"
+title = "Git"
+subtitle = "Distributed version control"
+kind = "dnf"
+packages = ["git"]
+
+[[pages.groups.items]]
+id = "dnf-just"
+title = "Just"
+subtitle = "Command runner for project and system recipes"
+kind = "dnf"
+packages = ["just"]
+
+[[pages.groups.items]]
+id = "dnf-rpmconf"
+title = "rpmconf"
+subtitle = "Handle .rpmnew and .rpmsave config files after updates"
+kind = "dnf"
+packages = ["rpmconf"]
+
+# =============================================================================
+# 3. Flatpak Apps
+# =============================================================================
+[[pages]]
+id = "flatpaks"
+title = "Flatpak Apps"
+icon = "view-app-grid-symbolic"
+description = "Example desktop applications installed system-wide from Flathub."
+
+[[pages.groups]]
+title = "Flathub Applications"
+
+[[pages.groups.items]]
+id = "fp-extension-manager"
+title = "Extension Manager"
+subtitle = "Browse and manage GNOME Shell extensions"
+kind = "flatpak"
+app_id = "com.mattjakeman.ExtensionManager"
+
+[[pages.groups.items]]
+id = "fp-flatseal"
+title = "Flatseal"
+subtitle = "Manage Flatpak permissions"
+kind = "flatpak"
+app_id = "com.github.tchx84.Flatseal"
+
+[[pages.groups.items]]
+id = "fp-mission-center"
+title = "Mission Center"
+subtitle = "Monitor CPU, GPU, memory, disk, and network usage"
+kind = "flatpak"
+app_id = "io.missioncenter.MissionCenter"
+
+[[pages.groups.items]]
+id = "fp-warehouse"
+title = "Warehouse"
+subtitle = "Manage Flatpak apps, runtimes, and user data"
+kind = "flatpak"
+app_id = "io.github.flattool.Warehouse"
+
+# =============================================================================
+# 4. Media & Hardware Video Acceleration
+# =============================================================================
+[[pages]]
+id = "media"
+title = "Media & Codecs"
+icon = "video-x-generic-symbolic"
+description = "RPM Fusion codecs and Mesa freeworld VA-API / Vulkan Video drivers."
+
+[[pages.groups]]
+title = "Codecs & Drivers"
+install_all = true
+install_all_label = "Install All"
+
+[[pages.groups.items]]
+id = "ffmpeg-codecs"
+title = "Full FFmpeg & GStreamer Codecs"
+subtitle = "Swap ffmpeg-free for RPM Fusion ffmpeg and upgrade the multimedia group"
+kind = "custom"
+root = true
+check = "rpm -q ffmpeg >/dev/null 2>&1"
+enable = """
+if rpm -q ffmpeg-free >/dev/null 2>&1; then
+  dnf swap -y ffmpeg-free ffmpeg --allowerasing
+else
+  dnf install -y ffmpeg
+fi
+dnf group upgrade -y multimedia --setopt="install_weak_deps=False" --exclude=PackageKit-gstreamer-plugin
+"""
+disable = "dnf swap -y ffmpeg ffmpeg-free --allowerasing"
+
+[[pages.groups.items]]
+id = "mesa-freeworld"
+title = "Mesa Freeworld VA-API & Vulkan"
+subtitle = "Hardware H.264/HEVC/AV1 decode & encode via RPM Fusion"
+kind = "custom"
+root = true
+check = "rpm -q mesa-va-drivers-freeworld mesa-vulkan-drivers-freeworld >/dev/null 2>&1"
+enable = """
+dnf install -y mesa-va-drivers-freeworld
+if rpm -q mesa-vulkan-drivers >/dev/null 2>&1; then
+  dnf swap -y mesa-vulkan-drivers mesa-vulkan-drivers-freeworld --allowerasing
+else
+  dnf install -y mesa-vulkan-drivers-freeworld
+fi
+"""
+disable = """
+dnf swap -y mesa-vulkan-drivers-freeworld mesa-vulkan-drivers --allowerasing
+dnf remove -y mesa-va-drivers-freeworld
+"""
+
+[[pages.groups]]
+title = "Verification"
+
+[[pages.groups.items]]
+id = "verify-vaapi"
+title = "Verify Hardware Video Acceleration"
+subtitle = "Check vainfo and Vulkan Video extensions for freeworld codecs"
+kind = "action"
+button_label = "Verify"
+show_output = true
+command = """
+echo "=== VA-API ==="
+if command -v vainfo >/dev/null 2>&1; then
+  OUT="$(vainfo 2>&1 || true)"
+  if grep -q dri-freeworld <<<"$OUT"; then
+    echo "Freeworld VA-API driver: ACTIVE"
+  else
+    echo "Freeworld VA-API driver: NOT active"
+  fi
+  echo "$OUT"
+else
+  echo "vainfo not installed (install libva-utils to inspect)."
+fi
+echo
+echo "=== Vulkan Video ==="
+if rpm -q mesa-vulkan-drivers-freeworld >/dev/null 2>&1; then
+  echo "mesa-vulkan-drivers-freeworld: INSTALLED"
+else
+  echo "mesa-vulkan-drivers-freeworld: NOT installed"
+fi
+if command -v vulkaninfo >/dev/null 2>&1; then
+  vulkaninfo 2>/dev/null | grep -oE 'VK_KHR_video_(de|en)code_(h264|h265|av1|vp9)' | sort -u || true
+fi
+"""
+
+# =============================================================================
+# 5. System & Maintenance
+# =============================================================================
+[[pages]]
+id = "system"
+title = "System"
+icon = "preferences-system-symbolic"
+description = "Shell preferences and basic maintenance tasks."
+
+[[pages.groups]]
+title = "Shell & Sudo"
+
+[[pages.groups.items]]
+id = "fish-shell"
+title = "Fish Default Shell"
+subtitle = "Install fish and set it as your login shell"
+kind = "custom"
+root = true
+check = 'rpm -q fish >/dev/null 2>&1 && [ "$(getent passwd "$USER" | cut -d: -f7)" = "/usr/bin/fish" ]'
+enable = """
+dnf install -y fish
+chsh -s /usr/bin/fish "$TARGET_USER"
+"""
+disable = 'chsh -s /usr/bin/bash "$TARGET_USER"'
+
+[[pages.groups.items]]
+id = "sudo-pwfeedback"
+title = "Sudo Password Asterisks"
+subtitle = "Show asterisks while typing sudo passwords (/etc/sudoers.d/pwfeedback)"
+kind = "custom"
+root = true
+check = "test -f /etc/fedora-control/pwfeedback.enabled || test -r /etc/sudoers.d/pwfeedback"
+enable = """
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
+printf '# Installed by fedora-control\nDefaults pwfeedback\n' > "$TMP"
+visudo -cf "$TMP"
+install -o root -g root -m 0440 "$TMP" /etc/sudoers.d/pwfeedback
+install -d -m 0755 /etc/fedora-control
+touch /etc/fedora-control/pwfeedback.enabled
+"""
+disable = """
+rm -f /etc/sudoers.d/pwfeedback /etc/fedora-control/pwfeedback.enabled
+"""
+
+[[pages.groups]]
+title = "Maintenance"
+
+[[pages.groups.items]]
+id = "prune-podman"
+title = "Prune Unused Podman Images"
+subtitle = "Remove unused and dangling container images"
+kind = "action"
+button_label = "Prune"
+show_output = true
+command = "podman image prune -a -f"
+
+# =============================================================================
+# 6. Firewall (firewalld)
+# =============================================================================
+[[pages]]
+id = "firewall"
+title = "Firewall"
+icon = "security-high-symbolic"
+description = "Manage firewalld default zone and inspect active rules."
+
+[[pages.groups]]
+title = "Zone"
+
+[[pages.groups.items]]
+id = "fw-public-zone"
+title = "Public Default Zone"
+subtitle = "Use the stricter 'public' zone as default (off restores FedoraWorkstation)"
+kind = "firewall"
+zone = "public"
+set_default_zone = true
+
+[[pages.groups]]
+title = "Status"
+
+[[pages.groups.items]]
+id = "fw-show"
+title = "Inspect Active Firewall Rules"
+subtitle = "Show default zone and open services/ports in public"
+kind = "action"
+button_label = "Inspect"
+show_output = true
+command = """
+echo "Default zone: $(firewall-cmd --get-default-zone)"
+echo
+firewall-cmd --zone=public --list-all
+"""

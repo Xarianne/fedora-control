@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Fedora Control
+Comment=Manage Fedora repositories, native packages, Flatpaks, and system setup
+Exec=fedora-control
+Icon=io.github.xarianne.FedoraControl
+Terminal=false
+Type=Application
+Categories=Settings;DesktopSettings;GTK;
+Keywords=fedora;dnf;flatpak;flathub;packages;setup;settings;control;
+StartupNotify=true
+StartupWMClass=io.github.xarianne.FedoraControl
