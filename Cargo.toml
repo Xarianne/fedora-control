@@ -1,6 +1,6 @@
 [package]
 name = "fedora-control"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Libadwaita control center for declarative Fedora system setup, packages, and settings"
 license = "GPL-3.0-or-later"

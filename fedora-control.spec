@@ -1,5 +1,5 @@
 Name:           fedora-control
-Version:        0.1.0
+Version:        1.0.0
 Release:        %autorelease
 Summary:        Libadwaita control center for declarative Fedora system setup and packages
 

@@ -19,6 +19,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.0.0" date="2026-12-10">
+      <description>
+        <p>First stable release, packaged via the xariann/tools Copr repository.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-08">
       <description>
         <p>Initial release with declarative TOML toggles for DNF, Flatpak, COPR, systemd, GSettings, and firewalld.</p>
