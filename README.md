@@ -1,4 +1,4 @@
-# Fedora Control
+# Fedora Control [![Copr build status](https://copr.fedorainfracloud.org/coprs/xariann/tools/package/fedora-control/status_image/last_build.png)](https://copr.fedorainfracloud.org/coprs/xariann/tools/package/fedora-control/)
 
 A GTK4/Libadwaita GUI for managing Fedora repositories, native DNF packages, Flatpak apps, codecs, systemd units, and firewall rules. Configurable also from a TOML file.
 
