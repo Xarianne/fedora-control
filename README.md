@@ -4,10 +4,11 @@ A GTK4/Libadwaita GUI for managing Fedora repositories, native DNF packages, Fla
 
 ## Install
 
-Download the `.rpm` from [Releases](https://github.com/Xarianne/fedora-control/releases) and install it:
+Install from the [xariann/tools](https://copr.fedorainfracloud.org/coprs/xariann/tools/) Copr repository:
 
 ```bash
-sudo dnf install ./fedora-control-*.rpm
+sudo dnf copr enable xariann/tools
+sudo dnf install fedora-control
 ```
 
 ## Configuration
