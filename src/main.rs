@@ -1,4 +1,7 @@
 mod config;
+mod dnf;
+mod flatpak;
+mod plan;
 mod runner;
 mod ui;
 

@@ -4,15 +4,17 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CommandResult {
     pub success: bool,
     pub cancelled: bool,
+    /// The system changed after the preview, so nothing was done.
+    pub outdated: bool,
     pub output: String,
 }
 
 impl CommandResult {
-    fn from_output(out: Result<Output, std::io::Error>, uses_pkexec: bool) -> Self {
+    pub fn from_output(out: Result<Output, std::io::Error>, uses_pkexec: bool) -> Self {
         match out {
             Ok(output) => {
                 let code = output.status.code().unwrap_or(-1);
@@ -32,6 +34,7 @@ impl CommandResult {
                 Self {
                     success: output.status.success(),
                     cancelled,
+                    outdated: false,
                     output: if combined.is_empty() {
                         format!("Exited with status {code}")
                     } else {
@@ -42,21 +45,21 @@ impl CommandResult {
             Err(err) => Self {
                 success: false,
                 cancelled: false,
+                outdated: false,
                 output: format!("Failed to launch command: {err}"),
             },
         }
     }
 
-    fn err(msg: impl Into<String>) -> Self {
+    pub fn err(msg: impl Into<String>) -> Self {
         Self {
-            success: false,
-            cancelled: false,
             output: msg.into(),
+            ..Default::default()
         }
     }
 }
 
-fn scope_flag(scope: Scope) -> &'static str {
+pub fn scope_flag(scope: Scope) -> &'static str {
     match scope {
         Scope::System => "--system",
         Scope::User => "--user",
@@ -69,7 +72,7 @@ fn current_user_and_home() -> (String, String) {
     (user, home)
 }
 
-fn run_shell(script: &str, root: bool) -> CommandResult {
+pub fn run_shell(script: &str, root: bool) -> CommandResult {
     if root {
         let (user, home) = current_user_and_home();
         let out = Command::new("pkexec")
@@ -120,7 +123,7 @@ fn copr_repo_enabled(repo: &str) -> bool {
     false
 }
 
-fn flatpak_remote_exists(remote: &str, scope: Scope) -> bool {
+pub fn flatpak_remote_exists(remote: &str, scope: Scope) -> bool {
     let Ok(out) = Command::new("flatpak")
         .args(["remotes", scope_flag(scope), "--columns=name"])
         .output()
@@ -135,7 +138,7 @@ fn flatpak_remote_exists(remote: &str, scope: Scope) -> bool {
         .any(|line| line.trim() == remote)
 }
 
-fn check_repo_present(repo_id: &str) -> bool {
+pub fn check_repo_present(repo_id: &str) -> bool {
     let dir = PathBuf::from("/etc/yum.repos.d");
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
@@ -247,53 +250,47 @@ pub fn check_item(item: &Item) -> Option<bool> {
     }
 }
 
+/// Shell lines that switch a firewall item, without the final reload.
+pub fn firewall_lines(item: &Item, enable: bool) -> Vec<String> {
+    let ItemKind::Firewall {
+        zone,
+        ports,
+        service,
+        set_default_zone,
+    } = &item.kind
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if *set_default_zone {
+        let target = if enable { zone.as_str() } else { "FedoraWorkstation" };
+        lines.push(format!("firewall-cmd --set-default-zone={target}"));
+    }
+    let flag_prefix = if enable { "add" } else { "remove" };
+    if let Some(svc) = service {
+        lines.push(format!(
+            "firewall-cmd --permanent --zone={zone} --{flag_prefix}-service={svc}"
+        ));
+    }
+    for port in ports {
+        lines.push(format!(
+            "firewall-cmd --permanent --zone={zone} --{flag_prefix}-port={port}"
+        ));
+    }
+    lines
+}
+
+pub fn run_firewall(mut lines: Vec<String>) -> CommandResult {
+    lines.push("firewall-cmd --reload".to_string());
+    run_shell(&lines.join("\n"), true)
+}
+
+/// Switches an item directly. Package items are refused here: they only run
+/// through a previewed plan (see `plan.rs`).
 pub fn apply_toggle(item: &Item, enable: bool) -> CommandResult {
     match &item.kind {
-        ItemKind::Dnf {
-            packages,
-            requires_repo,
-        } => {
-            if enable {
-                if let Some(repo) = requires_repo {
-                    if !check_repo_present(repo) {
-                        return CommandResult::err(format!(
-                            "Repository '{repo}' is not enabled yet. Enable it in Sources & Repos first."
-                        ));
-                    }
-                }
-            }
-            let action = if enable { "install" } else { "remove" };
-            let mut cmd = Command::new("pkexec");
-            cmd.args(["dnf", action, "-y"]).args(packages);
-            CommandResult::from_output(cmd.output(), true)
-        }
-        ItemKind::Flatpak {
-            app_id,
-            remote,
-            scope,
-        } => {
-            if enable {
-                if !flatpak_remote_exists(remote, *scope) {
-                    return CommandResult::err(format!(
-                        "Flatpak remote '{remote}' is not configured yet. Enable it in Sources & Repos first."
-                    ));
-                }
-                let out = Command::new("flatpak")
-                    .args([
-                        "install",
-                        scope_flag(*scope),
-                        "--noninteractive",
-                        remote,
-                        app_id,
-                    ])
-                    .output();
-                CommandResult::from_output(out, false)
-            } else {
-                let out = Command::new("flatpak")
-                    .args(["uninstall", scope_flag(*scope), "--noninteractive", app_id])
-                    .output();
-                CommandResult::from_output(out, false)
-            }
+        ItemKind::Dnf { .. } | ItemKind::Flatpak { .. } => {
+            CommandResult::err("Packages can only be changed after a preview.")
         }
         ItemKind::FlatpakRemote { remote, url, scope } => {
             if enable {
@@ -355,31 +352,7 @@ pub fn apply_toggle(item: &Item, enable: bool) -> CommandResult {
                 .output();
             CommandResult::from_output(out, false)
         }
-        ItemKind::Firewall {
-            zone,
-            ports,
-            service,
-            set_default_zone,
-        } => {
-            let mut lines = Vec::new();
-            if *set_default_zone {
-                let target = if enable { zone.as_str() } else { "FedoraWorkstation" };
-                lines.push(format!("firewall-cmd --set-default-zone={target}"));
-            }
-            let flag_prefix = if enable { "add" } else { "remove" };
-            if let Some(svc) = service {
-                lines.push(format!(
-                    "firewall-cmd --permanent --zone={zone} --{flag_prefix}-service={svc}"
-                ));
-            }
-            for port in ports {
-                lines.push(format!(
-                    "firewall-cmd --permanent --zone={zone} --{flag_prefix}-port={port}"
-                ));
-            }
-            lines.push("firewall-cmd --reload".to_string());
-            run_shell(&lines.join("\n"), true)
-        }
+        ItemKind::Firewall { .. } => run_firewall(firewall_lines(item, enable)),
         ItemKind::Custom {
             enable: enable_cmd,
             disable,
@@ -402,156 +375,5 @@ pub fn run_action(item: &Item) -> CommandResult {
     match &item.kind {
         ItemKind::Action { command, root, .. } => run_shell(command, *root),
         _ => CommandResult::err("Item is not an action."),
-    }
-}
-
-/// Installs/enables all currently-off toggle items in a group, batching DNF
-/// packages into a single transaction and Flatpak apps per (scope, remote).
-pub fn apply_batch_enable(items: &[Item]) -> CommandResult {
-    let mut missing: Vec<&Item> = Vec::new();
-    for item in items {
-        if matches!(item.kind, ItemKind::Action { .. }) {
-            continue;
-        }
-        if !check_item(item).unwrap_or(false) {
-            missing.push(item);
-        }
-    }
-
-    if missing.is_empty() {
-        return CommandResult {
-            success: true,
-            cancelled: false,
-            output: "Everything in this category is already enabled.".to_string(),
-        };
-    }
-
-    let mut dnf_pkgs: Vec<String> = Vec::new();
-    let mut flatpak_batches: Vec<(Scope, String, Vec<String>)> = Vec::new();
-    let mut firewall_lines: Vec<String> = Vec::new();
-    let mut others: Vec<&Item> = Vec::new();
-
-    for item in missing {
-        match &item.kind {
-            ItemKind::Dnf {
-                packages,
-                requires_repo,
-            } => {
-                if let Some(repo) = requires_repo {
-                    if !check_repo_present(repo) {
-                        return CommandResult::err(format!(
-                            "Repository '{repo}' is not enabled yet. Enable it in Sources first."
-                        ));
-                    }
-                }
-                for pkg in packages {
-                    if !dnf_pkgs.contains(pkg) {
-                        dnf_pkgs.push(pkg.clone());
-                    }
-                }
-            }
-            ItemKind::Flatpak {
-                app_id,
-                remote,
-                scope,
-            } => {
-                if !flatpak_remote_exists(remote, *scope) {
-                    return CommandResult::err(format!(
-                        "Flatpak remote '{remote}' is not configured yet. Enable it in Sources first."
-                    ));
-                }
-                if let Some((_, _, ids)) = flatpak_batches
-                    .iter_mut()
-                    .find(|(s, r, _)| s == scope && r == remote)
-                {
-                    ids.push(app_id.clone());
-                } else {
-                    flatpak_batches.push((*scope, remote.clone(), vec![app_id.clone()]));
-                }
-            }
-            ItemKind::Firewall {
-                zone,
-                ports,
-                service,
-                set_default_zone,
-            } => {
-                if *set_default_zone {
-                    firewall_lines.push(format!("firewall-cmd --set-default-zone={zone}"));
-                }
-                if let Some(svc) = service {
-                    firewall_lines.push(format!(
-                        "firewall-cmd --permanent --zone={zone} --add-service={svc}"
-                    ));
-                }
-                for port in ports {
-                    firewall_lines.push(format!(
-                        "firewall-cmd --permanent --zone={zone} --add-port={port}"
-                    ));
-                }
-            }
-            _ => others.push(item),
-        }
-    }
-
-    let mut logs: Vec<String> = Vec::new();
-
-    if !dnf_pkgs.is_empty() {
-        let mut cmd = Command::new("pkexec");
-        cmd.args(["dnf", "install", "-y"]).args(&dnf_pkgs);
-        let res = CommandResult::from_output(cmd.output(), true);
-        logs.push(res.output.clone());
-        if !res.success {
-            return CommandResult {
-                success: false,
-                cancelled: res.cancelled,
-                output: logs.join("\n\n"),
-            };
-        }
-    }
-
-    for (scope, remote, app_ids) in flatpak_batches {
-        let mut cmd = Command::new("flatpak");
-        cmd.args(["install", scope_flag(scope), "--noninteractive", &remote])
-            .args(&app_ids);
-        let res = CommandResult::from_output(cmd.output(), false);
-        logs.push(res.output.clone());
-        if !res.success {
-            return CommandResult {
-                success: false,
-                cancelled: res.cancelled,
-                output: logs.join("\n\n"),
-            };
-        }
-    }
-
-    if !firewall_lines.is_empty() {
-        firewall_lines.push("firewall-cmd --reload".to_string());
-        let res = run_shell(&firewall_lines.join("\n"), true);
-        logs.push(res.output.clone());
-        if !res.success {
-            return CommandResult {
-                success: false,
-                cancelled: res.cancelled,
-                output: logs.join("\n\n"),
-            };
-        }
-    }
-
-    for item in others {
-        let res = apply_toggle(item, true);
-        logs.push(format!("=== {} ===\n{}", item.title, res.output));
-        if !res.success {
-            return CommandResult {
-                success: false,
-                cancelled: res.cancelled,
-                output: logs.join("\n\n"),
-            };
-        }
-    }
-
-    CommandResult {
-        success: true,
-        cancelled: false,
-        output: logs.join("\n\n"),
     }
 }

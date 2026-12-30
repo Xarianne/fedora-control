@@ -1,4 +1,5 @@
 use crate::config::{self, Config, Group, Item, ItemKind, LoadedConfig, Page};
+use crate::plan::{self, Outcome, Plan, Request};
 use crate::runner::{self, CommandResult};
 use adw::prelude::*;
 use gtk4 as gtk;
@@ -18,6 +19,8 @@ struct ToggleRowHandle {
     row: adw::SwitchRow,
     spinner: adw::Spinner,
     syncing: Rc<Cell<bool>>,
+    /// A change is being previewed, confirmed or applied.
+    busy: Rc<Cell<bool>>,
     group_sync: Option<Rc<dyn Fn()>>,
 }
 
@@ -509,71 +512,59 @@ fn build_preferences_group(
                 return;
             }
 
+            let Some(win) = window_weak.upgrade() else {
+                return;
+            };
+
             busy_clone.set(true);
             btn.set_sensitive(false);
             spinner_clone.set_visible(true);
             for h in &group_handles {
+                h.busy.set(true);
                 h.row.set_sensitive(false);
             }
 
             let items: Vec<Item> = group_handles.iter().map(|h| h.item.clone()).collect();
-            let (tx, rx) = mpsc::channel::<(CommandResult, Vec<bool>)>();
-            thread::spawn(move || {
-                let res = runner::apply_batch_enable(&items);
-                let states: Vec<bool> = items
-                    .iter()
-                    .map(|it| runner::check_item(it).unwrap_or(false))
-                    .collect();
-                let _ = tx.send((res, states));
-            });
+            let request = Request::EnableAll {
+                title: group_title.clone(),
+                items: items.clone(),
+            };
+            let spinner = spinner_clone.clone();
+            let busy = Rc::clone(&busy_clone);
+            let sync = Rc::clone(&sync_after);
+            let toast_overlay = toast_overlay_clone.clone();
+            let title = group_title.clone();
 
-            let spinner_inner = spinner_clone.clone();
-            let busy_inner = Rc::clone(&busy_clone);
-            let sync_inner = Rc::clone(&sync_after);
-            let toast_overlay_inner = toast_overlay_clone.clone();
-            let win_weak_inner = window_weak.clone();
-            let title_inner = group_title.clone();
+            glib::spawn_future_local(async move {
+                let finished = preview_and_run(&win, &toast_overlay, request).await;
+                let states = gio::spawn_blocking(move || {
+                    items
+                        .iter()
+                        .map(|it| runner::check_item(it).unwrap_or(false))
+                        .collect::<Vec<bool>>()
+                })
+                .await
+                .unwrap_or_default();
 
-            glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-                Ok((res, states)) => {
-                    for (h, active) in group_handles.iter().zip(states.into_iter()) {
+                for (i, h) in group_handles.iter().enumerate() {
+                    if let Some(active) = states.get(i) {
                         h.syncing.set(true);
-                        h.row.set_active(active);
+                        h.row.set_active(*active);
                         h.syncing.set(false);
-                        h.row.set_sensitive(true);
                     }
-                    spinner_inner.set_visible(false);
-                    busy_inner.set(false);
-                    sync_inner();
-
-                    if res.cancelled {
-                        toast_overlay_inner.add_toast(make_toast(&format!(
-                            "Authentication cancelled for {title_inner}"
-                        )));
-                    } else if res.success {
-                        toast_overlay_inner
-                            .add_toast(make_toast(&format!("Installed all in {title_inner}")));
-                    } else {
-                        show_error_toast(
-                            &win_weak_inner,
-                            &toast_overlay_inner,
-                            &format!("Failed: {title_inner}"),
-                            &title_inner,
-                            &res.output,
-                        );
-                    }
-                    glib::ControlFlow::Break
+                    h.busy.set(false);
+                    h.row.set_sensitive(true);
                 }
-                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    for h in &group_handles {
-                        h.row.set_sensitive(true);
-                    }
-                    spinner_inner.set_visible(false);
-                    busy_inner.set(false);
-                    sync_inner();
-                    glib::ControlFlow::Break
-                }
+                spinner.set_visible(false);
+                busy.set(false);
+                sync();
+                report(
+                    &win,
+                    &toast_overlay,
+                    &title,
+                    &format!("Installed all in {title}"),
+                    finished,
+                );
             });
         });
     }
@@ -621,13 +612,19 @@ fn build_toggle_row(
     spinner.set_valign(gtk::Align::Center);
     spinner.set_visible(true);
     row.add_suffix(&spinner);
+    // Put it left of the switch, so the switch stays in place when it appears.
+    if let Some(suffixes) = spinner.parent().and_downcast::<gtk::Box>() {
+        suffixes.reorder_child_after(&spinner, None::<&gtk::Widget>);
+    }
 
     let syncing = Rc::new(Cell::new(false));
+    let busy = Rc::new(Cell::new(false));
     let handle = ToggleRowHandle {
         item: item.clone(),
         row: row.clone(),
         spinner: spinner.clone(),
         syncing: Rc::clone(&syncing),
+        busy: Rc::clone(&busy),
         group_sync: group_sync.clone(),
     };
 
@@ -642,84 +639,58 @@ fn build_toggle_row(
         if syncing_clone.get() {
             return;
         }
+        let Some(win) = window_weak.upgrade() else {
+            return;
+        };
         let desired = switch_row.is_active();
+        busy.set(true);
         switch_row.set_sensitive(false);
         spinner_clone.set_visible(true);
         if let Some(sync) = &group_sync_clone {
             sync();
         }
 
-        let (tx, rx) = mpsc::channel::<(CommandResult, bool)>();
-        let worker_item = item_clone.clone();
-        thread::spawn(move || {
-            let res = runner::apply_toggle(&worker_item, desired);
-            let actual = runner::check_item(&worker_item).unwrap_or(if res.success {
-                desired
-            } else {
-                !desired
-            });
-            let _ = tx.send((res, actual));
-        });
+        let row = switch_row.clone();
+        let item = item_clone.clone();
+        let spinner = spinner_clone.clone();
+        let syncing = Rc::clone(&syncing_clone);
+        let busy = Rc::clone(&busy);
+        let group_sync = group_sync_clone.clone();
+        let toast_overlay = toast_overlay_clone.clone();
 
-        let row_weak = switch_row.downgrade();
-        let spinner_inner = spinner_clone.clone();
-        let syncing_inner = Rc::clone(&syncing_clone);
-        let group_sync_inner = group_sync_clone.clone();
-        let toast_overlay_inner = toast_overlay_clone.clone();
-        let win_weak_inner = window_weak.clone();
-        let title_inner = item_clone.title.clone();
-        let is_pkg = matches!(
-            item_clone.kind,
-            ItemKind::Dnf { .. } | ItemKind::Flatpak { .. }
-        );
+        glib::spawn_future_local(async move {
+            let request = Request::Toggle(item.clone(), desired);
+            let finished = preview_and_run(&win, &toast_overlay, request).await;
+            let fallback = match &finished {
+                Finished::Ran(res) if res.success => desired,
+                _ => !desired,
+            };
+            let checked = item.clone();
+            let actual = gio::spawn_blocking(move || runner::check_item(&checked))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(fallback);
 
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok((res, actual)) => {
-                if let Some(r) = row_weak.upgrade() {
-                    syncing_inner.set(true);
-                    r.set_active(actual);
-                    syncing_inner.set(false);
-                    r.set_sensitive(true);
-                }
-                spinner_inner.set_visible(false);
-                if let Some(sync) = &group_sync_inner {
-                    sync();
-                }
-
-                if res.cancelled {
-                    toast_overlay_inner.add_toast(make_toast(&format!(
-                        "Authentication cancelled for {title_inner}"
-                    )));
-                } else if res.success {
-                    let verb = match (is_pkg, desired) {
-                        (true, true) => "Installed",
-                        (true, false) => "Removed",
-                        (false, true) => "Enabled",
-                        (false, false) => "Disabled",
-                    };
-                    toast_overlay_inner.add_toast(make_toast(&format!("{verb} {title_inner}")));
-                } else {
-                    show_error_toast(
-                        &win_weak_inner,
-                        &toast_overlay_inner,
-                        &format!("Failed: {title_inner}"),
-                        &title_inner,
-                        &res.output,
-                    );
-                }
-                glib::ControlFlow::Break
+            syncing.set(true);
+            row.set_active(actual);
+            syncing.set(false);
+            busy.set(false);
+            row.set_sensitive(true);
+            spinner.set_visible(false);
+            if let Some(sync) = &group_sync {
+                sync();
             }
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                if let Some(r) = row_weak.upgrade() {
-                    r.set_sensitive(true);
-                }
-                spinner_inner.set_visible(false);
-                if let Some(sync) = &group_sync_inner {
-                    sync();
-                }
-                glib::ControlFlow::Break
-            }
+
+            let is_pkg = matches!(item.kind, ItemKind::Dnf { .. } | ItemKind::Flatpak { .. });
+            let verb = match (is_pkg, desired) {
+                (true, true) => "Installed",
+                (true, false) => "Removed",
+                (false, true) => "Enabled",
+                (false, false) => "Disabled",
+            };
+            let title = &item.title;
+            report(&win, &toast_overlay, title, &format!("{verb} {title}"), finished);
         });
     });
 
@@ -759,60 +730,35 @@ fn build_action_row(
     let window_weak = window.downgrade();
 
     button.connect_clicked(move |btn| {
+        let Some(win) = window_weak.upgrade() else {
+            return;
+        };
         btn.set_sensitive(false);
         spinner_clone.set_visible(true);
 
-        let (tx, rx) = mpsc::channel::<CommandResult>();
-        let worker_item = item_clone.clone();
-        thread::spawn(move || {
-            let res = runner::run_action(&worker_item);
-            let _ = tx.send(res);
-        });
+        let btn = btn.clone();
+        let item = item_clone.clone();
+        let spinner = spinner_clone.clone();
+        let toast_overlay = toast_overlay_clone.clone();
 
-        let btn_weak = btn.downgrade();
-        let spinner_inner = spinner_clone.clone();
-        let toast_overlay_inner = toast_overlay_clone.clone();
-        let win_weak_inner = window_weak.clone();
-        let title_inner = item_clone.title.clone();
+        glib::spawn_future_local(async move {
+            let request = Request::Action(item.clone());
+            let finished = preview_and_run(&win, &toast_overlay, request).await;
+            btn.set_sensitive(true);
+            spinner.set_visible(false);
 
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(res) => {
-                if let Some(b) = btn_weak.upgrade() {
-                    b.set_sensitive(true);
+            let title = &item.title;
+            match &finished {
+                Finished::Ran(res) if res.success && show_output => {
+                    show_log_dialog(&win, title, &res.output);
                 }
-                spinner_inner.set_visible(false);
-
-                if res.cancelled {
-                    toast_overlay_inner.add_toast(make_toast(&format!(
-                        "Authentication cancelled for {title_inner}"
-                    )));
-                } else if res.success {
-                    if show_output {
-                        if let Some(win) = win_weak_inner.upgrade() {
-                            show_log_dialog(&win, &title_inner, &res.output);
-                        }
-                    } else {
-                        toast_overlay_inner
-                            .add_toast(make_toast(&format!("Completed: {title_inner}")));
-                    }
-                } else {
-                    show_error_toast(
-                        &win_weak_inner,
-                        &toast_overlay_inner,
-                        &format!("Failed: {title_inner}"),
-                        &title_inner,
-                        &res.output,
-                    );
-                }
-                glib::ControlFlow::Break
-            }
-            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                if let Some(b) = btn_weak.upgrade() {
-                    b.set_sensitive(true);
-                }
-                spinner_inner.set_visible(false);
-                glib::ControlFlow::Break
+                _ => report(
+                    &win,
+                    &toast_overlay,
+                    title,
+                    &format!("Completed: {title}"),
+                    finished,
+                ),
             }
         });
     });
@@ -825,6 +771,8 @@ fn refresh_all_toggles(
     group_syncs: Vec<Rc<dyn Fn()>>,
     done_toast: Option<adw::ToastOverlay>,
 ) {
+    // Leave rows alone while they wait for an answer or are being changed.
+    let handles: Vec<_> = handles.into_iter().filter(|h| !h.busy.get()).collect();
     if handles.is_empty() {
         return;
     }
@@ -858,7 +806,7 @@ fn refresh_all_toggles(
     glib::timeout_add_local(Duration::from_millis(30), move || loop {
         match rx.try_recv() {
             Ok((idx, active)) => {
-                if let Some(h) = handles.get(idx) {
+                if let Some(h) = handles.get(idx).filter(|h| !h.busy.get()) {
                     h.syncing.set(true);
                     h.row.set_active(active);
                     h.syncing.set(false);
@@ -874,7 +822,7 @@ fn refresh_all_toggles(
                 return glib::ControlFlow::Continue;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                for h in &handles {
+                for h in handles.iter().filter(|h| !h.busy.get()) {
                     h.spinner.set_visible(false);
                     h.row.set_sensitive(true);
                 }
@@ -890,6 +838,135 @@ fn refresh_all_toggles(
             }
         }
     });
+}
+
+enum Finished {
+    /// The user said no in the preview, so nothing ran.
+    Declined,
+    NothingToDo,
+    Ran(CommandResult),
+}
+
+/// Works out the changes, asks the user, and runs exactly what was shown.
+async fn preview_and_run(
+    window: &adw::ApplicationWindow,
+    toast_overlay: &adw::ToastOverlay,
+    request: Request,
+) -> Finished {
+    let crashed = || Finished::Ran(CommandResult::err("The operation stopped unexpectedly."));
+
+    let checking = make_toast("Checking what will change…");
+    checking.set_timeout(0);
+    toast_overlay.add_toast(checking.clone());
+    let outcome = gio::spawn_blocking(move || plan::prepare(&request)).await;
+    checking.dismiss();
+
+    let plan = match outcome {
+        Ok(Outcome::Ready(plan)) => plan,
+        Ok(Outcome::NothingToDo) => return Finished::NothingToDo,
+        Ok(Outcome::Failed(message)) => return Finished::Ran(CommandResult::err(message)),
+        Err(_) => return crashed(),
+    };
+    if plan.needs_confirmation && !confirm(window, &plan).await {
+        // Dropping the plan also ends a waiting Flatpak process.
+        return Finished::Declined;
+    }
+    match gio::spawn_blocking(move || plan.execute()).await {
+        Ok(res) => Finished::Ran(res),
+        Err(_) => crashed(),
+    }
+}
+
+async fn confirm(window: &adw::ApplicationWindow, plan: &Plan) -> bool {
+    let dialog = adw::AlertDialog::builder()
+        .heading(&plan.heading)
+        .body(plan.notes.join("\n\n"))
+        .prefer_wide_layout(true)
+        .build();
+    dialog.set_content_width(560);
+    dialog.add_responses(&[("cancel", "Cancel"), ("confirm", plan.confirm_label)]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance(
+        "confirm",
+        if plan.removes_software {
+            adw::ResponseAppearance::Destructive
+        } else {
+            adw::ResponseAppearance::Suggested
+        },
+    );
+
+    let list = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    for (i, section) in plan.sections.iter().enumerate() {
+        let heading = gtk::Label::builder()
+            .label(&section.heading)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["heading"])
+            .margin_top(if i == 0 { 0 } else { 12 })
+            .build();
+        let lines = gtk::Label::builder()
+            .label(section.lines.join("\n"))
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            // Otherwise it takes the focus that belongs to Cancel.
+            .can_focus(false)
+            .build();
+        if section.is_script {
+            lines.add_css_class("monospace");
+        }
+        list.append(&heading);
+        list.append(&lines);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .css_classes(["card"])
+        .child(&list)
+        .build();
+    dialog.set_extra_child(Some(&scroll));
+
+    dialog.choose_future(Some(window)).await == "confirm"
+}
+
+/// Tells the user how it ended.
+fn report(
+    window: &adw::ApplicationWindow,
+    toast_overlay: &adw::ToastOverlay,
+    title: &str,
+    success_text: &str,
+    finished: Finished,
+) {
+    let res = match finished {
+        Finished::Declined => return,
+        Finished::NothingToDo => {
+            toast_overlay.add_toast(make_toast(&format!("Nothing to change for {title}")));
+            return;
+        }
+        Finished::Ran(res) => res,
+    };
+    if res.cancelled {
+        toast_overlay.add_toast(make_toast(&format!("Authentication cancelled for {title}")));
+    } else if res.success {
+        toast_overlay.add_toast(make_toast(success_text));
+    } else {
+        let headline = if res.outdated {
+            "Something changed, so nothing was done. Please try again.".to_string()
+        } else {
+            format!("Failed: {title}")
+        };
+        show_error_toast(&window.downgrade(), toast_overlay, &headline, title, &res.output);
+    }
 }
 
 fn show_error_toast(
