@@ -1,6 +1,7 @@
 mod config;
 mod dnf;
 mod edit;
+mod edit_ui;
 mod flatpak;
 mod plan;
 mod runner;

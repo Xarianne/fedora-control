@@ -1,4 +1,5 @@
 use crate::config::{self, Config, Group, Item, ItemKind, LoadedConfig, Page};
+use crate::edit_ui::{self, Editor};
 use crate::plan::{self, Outcome, Plan, Request};
 use crate::runner::{self, CommandResult};
 use crate::search_ui::{self, Change};
@@ -29,6 +30,7 @@ pub struct WindowState {
     source_path: Option<PathBuf>,
     /// The tab on screen, so rebuilding the window can return to it.
     current_page: Option<String>,
+    editing: bool,
     handles: Vec<ToggleRowHandle>,
     group_syncs: Vec<Rc<dyn Fn()>>,
 }
@@ -53,6 +55,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let state = Rc::new(RefCell::new(WindowState {
         source_path: None,
         current_page: None,
+        editing: false,
         handles: Vec::new(),
         group_syncs: Vec::new(),
     }));
@@ -105,6 +108,7 @@ fn register_window_actions(
                         };
                         refresh_all_toggles(handles, group_syncs, None);
                     }
+                    Change::Undone => populate_window(&win, &main_overlay, &state),
                     Change::Added { page_id } => {
                         state.borrow_mut().current_page = Some(page_id);
                         populate_window(&win, &main_overlay, &state);
@@ -117,6 +121,32 @@ fn register_window_actions(
         if let Some(app) = window.application() {
             app.set_accels_for_action("win.search", &["<Control>f"]);
         }
+    }
+
+    // Switch between using the tabs and editing them
+    {
+        let window_weak = window.downgrade();
+        let toast_overlay = toast_overlay.clone();
+        let state = Rc::clone(state);
+        let action = gio::SimpleAction::new("edit-tabs", None);
+        action.connect_activate(move |_, _| {
+            let Some(win) = window_weak.upgrade() else {
+                return;
+            };
+            if state.borrow().handles.iter().any(|h| h.busy.get()) {
+                toast_overlay.add_toast(make_toast("Please wait until the current change is done"));
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.editing = !st.editing;
+            }
+            // Later, because this replaces the button that was just pressed.
+            let toast_overlay = toast_overlay.clone();
+            let state = Rc::clone(&state);
+            glib::idle_add_local_once(move || populate_window(&win, &toast_overlay, &state));
+        });
+        window.add_action(&action);
     }
 
     // Reload config.toml from disk
@@ -220,7 +250,7 @@ fn register_window_actions(
     }
 }
 
-fn populate_window(
+pub fn populate_window(
     window: &adw::ApplicationWindow,
     toast_overlay: &adw::ToastOverlay,
     state: &Rc<RefCell<WindowState>>,
@@ -292,6 +322,33 @@ fn build_loaded_ui(
     loaded: LoadedConfig,
 ) {
     let Config { title, pages } = loaded.config;
+    let editor = state.borrow().editing.then(|| {
+        let rebuild = {
+            let window = window.downgrade();
+            let toast_overlay = toast_overlay.clone();
+            let state = Rc::clone(state);
+            move |page_id: Option<String>| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                if page_id.is_some() {
+                    state.borrow_mut().current_page = page_id;
+                }
+                populate_window(&window, &toast_overlay, &state);
+            }
+        };
+        Editor::new(
+            window,
+            toast_overlay,
+            loaded.source_path.clone(),
+            loaded.text,
+            pages.clone(),
+            Rc::new(rebuild),
+        )
+    });
+    let old_scroll = toast_overlay
+        .child()
+        .and_then(|old| edit_ui::scroll_position(&old));
     window.set_title(Some(&title));
 
     let split_view = adw::NavigationSplitView::new();
@@ -311,7 +368,8 @@ fn build_loaded_ui(
 
     let menu = gio::Menu::new();
     menu.append(Some("Search and Add Apps…"), Some("win.search"));
-    menu.append(Some("Edit Config…"), Some("win.edit-config"));
+    menu.append(Some("Edit Tabs"), Some("win.edit-tabs"));
+    menu.append(Some("Open Config File"), Some("win.edit-config"));
     menu.append(Some("Reload Config"), Some("win.reload-config"));
     menu.append(Some("Reset User Config"), Some("win.reset-config"));
     let about_section = gio::Menu::new();
@@ -338,6 +396,9 @@ fn build_loaded_ui(
         .child(&sidebar_list)
         .build();
     sidebar_toolbar.set_content(Some(&sidebar_scroll));
+    if let Some(editor) = &editor {
+        sidebar_toolbar.add_bottom_bar(&editor.add_page_button());
+    }
 
     let sidebar_page = adw::NavigationPage::builder()
         .title(&title)
@@ -353,9 +414,26 @@ fn build_loaded_ui(
         .action_name("win.search")
         .build();
     content_header.pack_end(&search_btn);
+    let edit_btn = gtk::Button::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text("Edit your tabs")
+        .action_name("win.edit-tabs")
+        .visible(editor.is_none())
+        .build();
+    content_header.pack_end(&edit_btn);
     content_toolbar.add_top_bar(&content_header);
+    if editor.is_some() {
+        let banner = adw::Banner::builder()
+            .title("Editing your tabs. This never installs or removes anything.")
+            .button_label("Done")
+            .action_name("win.edit-tabs")
+            .revealed(true)
+            .build();
+        content_toolbar.add_top_bar(&banner);
+    }
 
     let stack = gtk::Stack::builder()
+        .name(edit_ui::PAGE_STACK)
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(150)
         .vexpand(true)
@@ -370,23 +448,21 @@ fn build_loaded_ui(
         .margin_start(12)
         .margin_end(12)
         .build();
+    let hint = |label: &str, action: &str| {
+        gtk::Button::builder()
+            .label(label)
+            .action_name(action)
+            .css_classes(["flat", "caption"])
+            .build()
+    };
     let hint_label = gtk::Label::builder()
-        .label("Customize this list in ~/.config/fedora-control/config.toml")
+        .label("Make this list yours:")
         .css_classes(["dim-label", "caption"])
         .build();
-    let hint_edit_btn = gtk::Button::builder()
-        .label("Edit")
-        .action_name("win.edit-config")
-        .css_classes(["flat", "caption"])
-        .build();
-    let hint_add_btn = gtk::Button::builder()
-        .label("Add Apps…")
-        .action_name("win.search")
-        .css_classes(["flat", "caption"])
-        .build();
     hint_bar.append(&hint_label);
-    hint_bar.append(&hint_add_btn);
-    hint_bar.append(&hint_edit_btn);
+    hint_bar.append(&hint("Add Apps…", "win.search"));
+    hint_bar.append(&hint("Edit Tabs", "win.edit-tabs"));
+    hint_bar.set_visible(editor.is_none());
 
     let content_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -409,7 +485,7 @@ fn build_loaded_ui(
     let mut group_syncs: Vec<Rc<dyn Fn()>> = Vec::new();
     let mut page_meta: Vec<(String, String)> = Vec::new();
 
-    for page in &pages {
+    for (page_index, page) in pages.iter().enumerate() {
         let row_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
@@ -426,12 +502,19 @@ fn build_loaded_ui(
             .build();
         row_box.append(&icon);
         row_box.append(&label);
+        if let Some(editor) = &editor {
+            row_box.append(&editor.page_menu(page_index));
+        }
 
         let list_row = gtk::ListBoxRow::builder().child(&row_box).build();
         sidebar_list.append(&list_row);
 
-        let pref_page =
-            build_preferences_page(window, toast_overlay, page, &mut handles, &mut group_syncs);
+        let pref_page = match &editor {
+            Some(editor) => editor.build_page(page_index),
+            None => {
+                build_preferences_page(window, toast_overlay, page, &mut handles, &mut group_syncs)
+            }
+        };
         stack.add_named(&pref_page, Some(&page.id));
         page_meta.push((page.id.clone(), page.title.clone()));
     }
@@ -461,6 +544,12 @@ fn build_loaded_ui(
 
     if let Some(first_row) = sidebar_list.row_at_index(wanted_row as i32) {
         sidebar_list.select_row(Some(&first_row));
+    }
+    if let (Some(_), Some((page_id, position))) = (&editor, old_scroll) {
+        // Stay at the same spot, so several edits in a row are easy.
+        if stack.visible_child_name().as_deref() == Some(page_id.as_str()) {
+            edit_ui::restore_scroll(&stack, position);
+        }
     }
 
     split_view.set_sidebar(Some(&sidebar_page));

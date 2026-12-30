@@ -198,6 +198,8 @@ fn default_button_label() -> String {
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
     pub config: Config,
+    /// The file's contents, to notice changes made elsewhere before editing.
+    pub text: String,
     pub source_path: Option<PathBuf>,
 }
 
@@ -230,6 +232,7 @@ pub fn load_config() -> Result<LoadedConfig> {
                 .with_context(|| format!("Failed to parse TOML in {}", path.display()))?;
             return Ok(LoadedConfig {
                 config,
+                text: content,
                 source_path: Some(path),
             });
         }
@@ -239,6 +242,7 @@ pub fn load_config() -> Result<LoadedConfig> {
         toml::from_str(DEFAULT_CONFIG_TOML).context("Failed to parse embedded default config")?;
     Ok(LoadedConfig {
         config,
+        text: DEFAULT_CONFIG_TOML.to_string(),
         source_path: None,
     })
 }

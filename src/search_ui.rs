@@ -4,6 +4,7 @@ use crate::config::{self, Item, Page};
 use crate::edit::{self, Target};
 use crate::plan::Request;
 use crate::search::{self, Hit, Results, Source};
+use crate::edit_ui::add_undo_toast;
 use crate::ui::{make_toast, preview_and_run, report, Finished};
 use adw::prelude::*;
 use gtk4 as gtk;
@@ -22,6 +23,7 @@ const MAX_RESULTS: usize = 100;
 pub enum Change {
     Installed,
     Added { page_id: String },
+    Undone,
 }
 
 type OnChange = Rc<dyn Fn(Change)>;
@@ -197,11 +199,11 @@ fn result_row(ctx: &SearchWindow, hit: &Hit) -> adw::ActionRow {
     } else {
         format!("{}\n{details}", hit.description)
     };
-    let row = adw::ActionRow::builder()
-        .use_markup(false)
-        .title(&hit.name)
-        .subtitle(subtitle)
-        .build();
+    let row = adw::ActionRow::new();
+    // Before the texts, or an "&" in them is taken for markup.
+    row.set_use_markup(false);
+    row.set_title(&hit.name);
+    row.set_subtitle(&subtitle);
 
     let spinner = adw::Spinner::builder()
         .valign(gtk::Align::Center)
@@ -392,16 +394,21 @@ async fn add_to(ctx: &SearchWindow, mut item: Item) {
         group_index,
         group_title: group.title.clone(),
     };
-    let message = match edit::add_to_config(loaded.source_path.as_deref(), &target, &item) {
-        Ok(()) => {
+    match edit::add_to_config(loaded.source_path.as_deref(), &target, &item) {
+        Ok(saved) => {
             (ctx.on_change)(Change::Added {
                 page_id: page.id.clone(),
             });
-            format!("Added {} to {} › {}", item.title, page.title, group.title)
+            let message = format!("Added {} to {} › {}", item.title, page.title, group.title);
+            let on_change = Rc::clone(&ctx.on_change);
+            add_undo_toast(&ctx.toasts, &message, saved, move || {
+                on_change(Change::Undone)
+            });
         }
-        Err(err) => format!("Not added: {err:#}"),
-    };
-    ctx.toasts.add_toast(make_toast(&message));
+        Err(err) => ctx
+            .toasts
+            .add_toast(make_toast(&format!("Not added: {err:#}"))),
+    }
 }
 
 /// How many items of the same kind a tab has, to suggest a fitting one.
