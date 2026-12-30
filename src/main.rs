@@ -1,8 +1,11 @@
 mod config;
 mod dnf;
+mod edit;
 mod flatpak;
 mod plan;
 mod runner;
+mod search;
+mod search_ui;
 mod ui;
 
 use adw::prelude::*;

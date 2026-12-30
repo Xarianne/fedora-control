@@ -11,6 +11,10 @@ sudo dnf copr enable xariann/tools
 sudo dnf install fedora-control
 ```
 
+## Search and add
+
+Use the search button or Ctrl+F to find Fedora packages and Flatpak apps. **Install** shows the preview described below. **Add to…** saves the app as a switch in a tab and section you choose, without installing it. Comments and layout in your config file are kept.
+
 ## Preview before changes
 
 Before installing or removing anything, the app lists every package and Flatpak involved, including dependencies, and asks first. Only the listed changes are made; if the system changed in the meantime, DNF refuses and you get a new preview. Scripts (`custom` and `action` items) can't be predicted, so their text is shown instead.
@@ -33,7 +37,7 @@ Item kinds: `dnf`, `flatpak`, `flatpak_remote`, `copr`, `systemd`, `gsettings`, 
 cargo build --release
 ```
 
-Dependencies match Fedora's packaged `rust-*-devel` crates (`gtk4`, `libadwaita`, `serde`, `serde_json`, `toml`, `dirs`, `anyhow`, `libc`), so the RPM builds unvendored with standard Fedora Rust macros (`%cargo_generate_buildrequires`).
+Dependencies match Fedora's packaged `rust-*-devel` crates (`gtk4`, `libadwaita`, `serde`, `serde_json`, `toml`, `toml_edit`, `dirs`, `anyhow`, `libc`), so the RPM builds unvendored with standard Fedora Rust macros (`%cargo_generate_buildrequires`).
 
 Build an SRPM locally:
 

@@ -1,6 +1,7 @@
 use crate::config::{self, Config, Group, Item, ItemKind, LoadedConfig, Page};
 use crate::plan::{self, Outcome, Plan, Request};
 use crate::runner::{self, CommandResult};
+use crate::search_ui::{self, Change};
 use adw::prelude::*;
 use gtk4 as gtk;
 use gtk4::gio;
@@ -24,13 +25,15 @@ struct ToggleRowHandle {
     group_sync: Option<Rc<dyn Fn()>>,
 }
 
-struct WindowState {
+pub struct WindowState {
     source_path: Option<PathBuf>,
+    /// The tab on screen, so rebuilding the window can return to it.
+    current_page: Option<String>,
     handles: Vec<ToggleRowHandle>,
     group_syncs: Vec<Rc<dyn Fn()>>,
 }
 
-fn make_toast(title: &str) -> adw::Toast {
+pub fn make_toast(title: &str) -> adw::Toast {
     let toast = adw::Toast::new(title);
     toast.set_use_markup(false);
     toast
@@ -49,6 +52,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     let state = Rc::new(RefCell::new(WindowState {
         source_path: None,
+        current_page: None,
         handles: Vec::new(),
         group_syncs: Vec::new(),
     }));
@@ -77,6 +81,42 @@ fn register_window_actions(
             refresh_all_toggles(handles, group_syncs, Some(toast_overlay.clone()));
         });
         window.add_action(&action);
+    }
+
+    // Search for software to install or add to a tab
+    {
+        let window_weak = window.downgrade();
+        let main_overlay = toast_overlay.clone();
+        let state = Rc::clone(state);
+        let action = gio::SimpleAction::new("search", None);
+        action.connect_activate(move |_, _| {
+            let Some(win) = window_weak.upgrade() else {
+                return;
+            };
+            let on_change = {
+                let win = win.clone();
+                let main_overlay = main_overlay.clone();
+                let state = Rc::clone(&state);
+                move |change| match change {
+                    Change::Installed => {
+                        let (handles, group_syncs) = {
+                            let st = state.borrow();
+                            (st.handles.clone(), st.group_syncs.clone())
+                        };
+                        refresh_all_toggles(handles, group_syncs, None);
+                    }
+                    Change::Added { page_id } => {
+                        state.borrow_mut().current_page = Some(page_id);
+                        populate_window(&win, &main_overlay, &state);
+                    }
+                }
+            };
+            search_ui::open(&win, Rc::new(on_change));
+        });
+        window.add_action(&action);
+        if let Some(app) = window.application() {
+            app.set_accels_for_action("win.search", &["<Control>f"]);
+        }
     }
 
     // Reload config.toml from disk
@@ -270,6 +310,7 @@ fn build_loaded_ui(
     sidebar_header.pack_start(&refresh_btn);
 
     let menu = gio::Menu::new();
+    menu.append(Some("Search and Add Apps…"), Some("win.search"));
     menu.append(Some("Edit Config…"), Some("win.edit-config"));
     menu.append(Some("Reload Config"), Some("win.reload-config"));
     menu.append(Some("Reset User Config"), Some("win.reset-config"));
@@ -306,6 +347,12 @@ fn build_loaded_ui(
     // --- Content area ---
     let content_toolbar = adw::ToolbarView::new();
     let content_header = adw::HeaderBar::new();
+    let search_btn = gtk::Button::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("Search for apps to install or add")
+        .action_name("win.search")
+        .build();
+    content_header.pack_end(&search_btn);
     content_toolbar.add_top_bar(&content_header);
 
     let stack = gtk::Stack::builder()
@@ -332,7 +379,13 @@ fn build_loaded_ui(
         .action_name("win.edit-config")
         .css_classes(["flat", "caption"])
         .build();
+    let hint_add_btn = gtk::Button::builder()
+        .label("Add Apps…")
+        .action_name("win.search")
+        .css_classes(["flat", "caption"])
+        .build();
     hint_bar.append(&hint_label);
+    hint_bar.append(&hint_add_btn);
     hint_bar.append(&hint_edit_btn);
 
     let content_box = gtk::Box::builder()
@@ -385,6 +438,14 @@ fn build_loaded_ui(
 
     let stack_clone = stack.clone();
     let content_page_clone = content_page.clone();
+    let wanted_row = {
+        let st = state.borrow();
+        page_meta
+            .iter()
+            .position(|(id, _)| Some(id) == st.current_page.as_ref())
+            .unwrap_or(0)
+    };
+    let state_clone = Rc::clone(state);
     let split_clone = split_view.clone();
     sidebar_list.connect_row_selected(move |_, maybe_row| {
         if let Some(row) = maybe_row {
@@ -393,11 +454,12 @@ fn build_loaded_ui(
                 stack_clone.set_visible_child_name(id);
                 content_page_clone.set_title(page_title);
                 split_clone.set_show_content(true);
+                state_clone.borrow_mut().current_page = Some(id.clone());
             }
         }
     });
 
-    if let Some(first_row) = sidebar_list.row_at_index(0) {
+    if let Some(first_row) = sidebar_list.row_at_index(wanted_row as i32) {
         sidebar_list.select_row(Some(&first_row));
     }
 
@@ -840,7 +902,7 @@ fn refresh_all_toggles(
     });
 }
 
-enum Finished {
+pub enum Finished {
     /// The user said no in the preview, so nothing ran.
     Declined,
     NothingToDo,
@@ -848,7 +910,7 @@ enum Finished {
 }
 
 /// Works out the changes, asks the user, and runs exactly what was shown.
-async fn preview_and_run(
+pub async fn preview_and_run(
     window: &adw::ApplicationWindow,
     toast_overlay: &adw::ToastOverlay,
     request: Request,
@@ -940,7 +1002,7 @@ async fn confirm(window: &adw::ApplicationWindow, plan: &Plan) -> bool {
 }
 
 /// Tells the user how it ended.
-fn report(
+pub fn report(
     window: &adw::ApplicationWindow,
     toast_overlay: &adw::ToastOverlay,
     title: &str,
